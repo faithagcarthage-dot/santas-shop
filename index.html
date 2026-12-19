@@ -133,9 +133,6 @@
   .last .delta { display: inline-block; margin-top: 8px; font-weight: 800; padding: 4px 10px; border-radius: 999px; background: #fde3e1; color: var(--red-deep); }
   .last .delta.out { background: #dcf3e3; color: var(--ok); }
   .last .name-now { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 10px; }
-  .websearch { display: inline-block; margin-top: 8px; font-size: 14px; font-weight: 800; color: var(--red-deep); text-decoration: none;
-    padding: 8px 12px; border-radius: 999px; background: var(--cream-2); }
-  .needs form .websearch { grid-column: 1 / -1; justify-self: start; margin-top: 0; }
   .last .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
 
   .btn {
@@ -298,7 +295,6 @@
       <form class="name-now" id="lastNameForm" hidden>
         <input id="lastNameInput" type="text" autocomplete="off" placeholder="What is this toy?" aria-label="Name for this toy">
         <button class="btn small gold" type="submit">Save</button>
-        <a class="websearch" id="lastSearch" target="_blank" rel="noopener" style="grid-column:1/-1;justify-self:start">🔍 Look it up on the web</a>
       </form>
       <div class="actions">
         <button type="button" class="btn small" id="plusOne">+1 more of this toy</button>
@@ -313,7 +309,7 @@
 
     <div class="card needs" id="needsCard" hidden>
       <h2>These toys need a name</h2>
-      <p>The toy databases don't know these yet (the sheet keeps trying every hour). Type a short name once and it will be remembered, or tap 🔍 to look it up.</p>
+      <p>The toy databases don't know these yet (the sheet keeps trying every hour). Type a short name once and it will be remembered.</p>
       <div id="needsList"></div>
     </div>
 
@@ -387,7 +383,6 @@
     <p id="editCode"></p>
     <label class="field" for="editName">Toy name</label>
     <input id="editName" type="text" autocomplete="off" placeholder="What is this toy?">
-    <a class="websearch" id="editSearch" target="_blank" rel="noopener">🔍 Look it up on the web</a>
     <label class="field" for="editBrand">Brand</label>
     <input id="editBrand" type="text" autocomplete="off">
     <label class="field" for="editCat">Category</label>
@@ -525,8 +520,6 @@ function el(tag, props = {}, ...kids) {
   for (const c of kids.flat()) if (c != null) n.append(c.nodeType ? c : document.createTextNode(String(c)));
   return n;
 }
-/** A web search for a barcode, for toys the databases don't know. */
-function searchUrl(code) { return 'https://www.google.com/search?q=' + encodeURIComponent(code + ' toy'); }
 let toastTimer;
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
@@ -814,8 +807,6 @@ function openEdit(barcode) {
   editing = it;
   $('editCode').textContent = barcode.startsWith('NB-') ? 'Toy with no barcode' : 'Barcode ' + barcode;
   $('editName').value = it.name; $('editBrand').value = it.brand;
-  $('editSearch').href = searchUrl(barcode);
-  $('editSearch').hidden = barcode.startsWith('NB-');
   fillCategorySelect($('editCat'), it.category || '');
   $('editHand').value = it.onHand;
   $('editIn').textContent = it.received; $('editOut').textContent = it.given; $('editHandNow').textContent = it.onHand;
@@ -1128,8 +1119,6 @@ function render() {
     d.className = 'delta' + (lastScan.action === 'out' ? ' out' : '');
     const nf = $('lastNameForm'), needsIt = !!state.needs[lastScan.barcode];
     if (needsIt && nf.hidden) { nf.hidden = false; $('lastNameInput').value = ''; }
-    $('lastSearch').href = searchUrl(lastScan.barcode);
-    $('lastSearch').hidden = lastScan.barcode.startsWith('NB-');
     if (!needsIt) nf.hidden = true;
     $('lastName').textContent = name || (needsIt ? 'New toy! What is it?' : 'Looking up name…');
   } else lc.hidden = true;
@@ -1142,8 +1131,7 @@ function render() {
     return el('form', { onsubmit: (e) => { e.preventDefault(); renameToy(code, input.value); } },
       el('div', { class: 'code' }, 'Barcode ' + code),
       input,
-      el('button', { class: 'btn small gold', type: 'submit' }, 'Save'),
-      code.startsWith('NB-') ? null : el('a', { class: 'websearch', href: searchUrl(code), target: '_blank', rel: 'noopener' }, '🔍 Look it up on the web'));
+      el('button', { class: 'btn small gold', type: 'submit' }, 'Save'));
   }));
 
   // Recent list
