@@ -187,6 +187,39 @@
     opacity: 0; pointer-events: none; transition: all .2s; max-width: 90vw; text-align: center; z-index: 10;
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  /* Scan / Inventory switch */
+  .views { margin-bottom: 14px; background: #fff; box-shadow: var(--shadow); }
+  .views button[aria-pressed="true"] { background: var(--red-deep); color: #fff; }
+
+  /* Inventory */
+  .inv-tools { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .inv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .inv-head h2 { margin: 0; font-size: 16px; color: var(--red-deep); }
+  .live { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  .live .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .live.wait .dot { background: var(--gold); }
+  .live.off .dot { background: var(--red); }
+  .inv-sum { font-size: 13px; color: var(--muted); margin: 10px 2px 0; }
+  .inv-list { list-style: none; margin: 0; padding: 0; }
+  .inv-list li { border-top: 1px solid var(--cream-2); }
+  .inv-list li:first-child { border-top: 0; }
+  .inv-list button {
+    width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; text-align: left;
+    background: none; border: 0; padding: 12px 2px; font: inherit; color: inherit; cursor: pointer;
+  }
+  .inv-list .nm { font-weight: 700; word-break: break-word; }
+  .inv-list .nm.missing { color: var(--red-deep); font-style: italic; }
+  .inv-list .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .inv-list .cat { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--cream-2); color: var(--ink); margin-top: 4px; }
+  .inv-list .cat.none { background: #fde3e1; color: var(--red-deep); }
+  .inv-list .count { text-align: center; min-width: 56px; }
+  .inv-list .count b { display: block; font-size: 22px; color: var(--red-deep); line-height: 1; }
+  .inv-list .count span { font-size: 11px; color: var(--muted); }
+  .inv-list .pend { font-size: 11px; color: var(--gold); font-weight: 800; }
+  .edit-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 2px; text-align: center; }
+  .edit-stats div { background: #fff; border-radius: 12px; padding: 8px 4px; font-size: 12px; color: var(--muted); }
+  .edit-stats b { display: block; font-size: 18px; color: var(--ink); }
+
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -226,6 +259,12 @@
   <main class="wrap">
     <div class="statusbar"><span class="pill" id="syncPill"><span class="dot"></span><span id="syncText">All saved</span></span></div>
 
+    <div class="segmented views" role="group" aria-label="Screen">
+      <button type="button" id="viewScan" aria-pressed="true">📷 Scan</button>
+      <button type="button" id="viewInv" aria-pressed="false">📋 Inventory</button>
+    </div>
+
+    <div id="scanView">
     <div class="card">
       <div class="segmented" role="group" aria-label="What are you doing?">
         <button type="button" id="modeIn" aria-pressed="true">📦 Receiving</button>
@@ -278,6 +317,29 @@
       <h2>Your recent scans</h2>
       <ul id="recentList"></ul>
     </div>
+    </div>
+
+    <div id="invView" hidden>
+      <div class="card inv-tools">
+        <input id="invSearch" type="text" autocomplete="off" placeholder="🔍 Search toys or barcodes" aria-label="Search toys">
+        <select id="invCat" aria-label="Show category"></select>
+        <select id="invSort" aria-label="Sort by">
+          <option value="name">Sort: A to Z</option>
+          <option value="category">Sort: by category</option>
+          <option value="most">Sort: most on hand</option>
+          <option value="least">Sort: fewest on hand</option>
+          <option value="recent">Sort: recently changed</option>
+        </select>
+      </div>
+      <div class="card">
+        <div class="inv-head">
+          <h2>Toys in the shop</h2>
+          <span class="live" id="invLive"><span class="dot"></span><span id="invLiveText">Connecting…</span></span>
+        </div>
+        <ul class="inv-list" id="invList"></ul>
+        <p class="inv-sum" id="invSum"></p>
+      </div>
+    </div>
   </main>
 </section>
 
@@ -310,6 +372,32 @@
     <div class="actions">
       <button type="button" class="btn ghost" data-close>Cancel</button>
       <button type="submit" class="btn" value="ok">Add</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Edit a toy -->
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <h2>Edit toy</h2>
+    <p id="editCode"></p>
+    <label class="field" for="editName">Toy name</label>
+    <input id="editName" type="text" autocomplete="off" placeholder="What is this toy?">
+    <label class="field" for="editBrand">Brand</label>
+    <input id="editBrand" type="text" autocomplete="off">
+    <label class="field" for="editCat">Category</label>
+    <select id="editCat"></select>
+    <label class="field" for="editHand">On hand (fix the count only after a recount)</label>
+    <input id="editHand" type="number" inputmode="numeric" min="0" max="100000">
+    <div class="edit-stats">
+      <div><b id="editIn">0</b>received</div>
+      <div><b id="editOut">0</b>given out</div>
+      <div><b id="editHandNow">0</b>on hand</div>
+    </div>
+    <div class="err-msg" id="editErr"></div>
+    <div class="actions">
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+      <button type="submit" class="btn" value="ok">Save</button>
     </div>
   </form>
 </dialog>
@@ -373,6 +461,9 @@ const state = {
   needs: store.get('needs', {}),       // barcode -> true when it needs a name
   queue: store.get('queue', []),       // scans waiting to upload
   recent: store.get('recent', []),     // this phone's recent scans
+  inventory: store.get('inventory', []),  // last copy of the Inventory tab
+  inventoryAt: store.get('inventoryAt', 0),
+  view: 'scan',
 };
 const save = (...keys) => keys.forEach((k) => store.set(k, state[k]));
 
@@ -501,11 +592,25 @@ async function sync() {
       if (r.name) { state.catalog[r.barcode] = r.name; delete state.needs[r.barcode]; }
       else if (r.needsName && !state.catalog[r.barcode]) state.needs[r.barcode] = true;
       if (rec) { rec.status = 'saved'; if (r.name) rec.name = r.name; rec.onHand = r.onHand; }
+      // Keep the Inventory screen's copy in step so it doesn't flicker back
+      const inv = state.inventory.find((i) => i.barcode === r.barcode);
+      if (r.item) { if (inv) Object.assign(inv, r.item); else state.inventory.push(r.item); }
+      else if (inv && typeof r.onHand === 'number') {
+        const op = batch.find((o) => o.id === r.id);
+        if (op?.type === 'scan') { if (op.action === 'out') inv.given = Math.max(0, inv.given + op.qty); else inv.received = Math.max(0, inv.received + op.qty); }
+        inv.onHand = r.onHand; if (r.name) inv.name = r.name;
+      }
+      else if (!inv && typeof r.onHand === 'number') {
+        const op = batch.find((o) => o.id === r.id);
+        state.inventory.push({ barcode: r.barcode, name: r.name || '', brand: r.brand || '', category: op?.category || '',
+          received: op?.action === 'out' ? 0 : r.onHand, given: 0, onHand: r.onHand, updated: Date.now() });
+      }
       for (const x of state.recent) if (x.barcode === r.barcode && r.name) x.name = r.name;
     }
     state.queue = state.queue.filter((op) => !handled.has(op.id));
     failures = 0; lastSyncError = '';
-    save('queue', 'recent', 'catalog', 'needs');
+    save('queue', 'recent', 'catalog', 'needs', 'inventory');
+    if (state.view === 'inv' || batch.some((op) => op.type === 'edit')) setTimeout(loadInventory, 50);
   } catch (err) {
     failures++;
     if (!lastSyncError) lastSyncError = navigator.onLine ? 'can’t reach the sheet' : 'offline';
@@ -548,6 +653,178 @@ function renameToy(barcode, name) {
   save('queue', 'recent', 'catalog', 'needs');
   render(); sync();
   toast('Saved: ' + name);
+}
+
+/* ---------- Inventory screen (live copy of the Inventory tab) ---------- */
+const INV_POLL_MS = 20000;
+let invTimer = null, invLoading = false, invError = '', editing = null;
+
+async function loadInventory() {
+  if (invLoading || !state.api) return;
+  invLoading = true; renderInvLive();
+  try {
+    const res = await post({ action: 'inventory' });
+    if (!res.ok) throw Object.assign(new Error(res.error || 'error'), { code: res.error });
+    state.inventory = res.items || [];
+    state.inventoryAt = Date.now();
+    if (res.categories) state.categories = res.categories;
+    for (const it of state.inventory) {
+      if (it.name) { state.catalog[it.barcode] = it.name; delete state.needs[it.barcode]; }
+    }
+    invError = '';
+    save('inventory', 'inventoryAt', 'categories', 'catalog', 'needs');
+  } catch (err) {
+    invError = err.code === 'wrong_pin' ? 'wrong PIN' : (navigator.onLine ? 'can’t reach the sheet' : 'offline');
+  } finally {
+    invLoading = false;
+    if (state.view === 'inv') renderInventory();
+  }
+}
+function startInvPolling() {
+  stopInvPolling();
+  loadInventory();
+  invTimer = setInterval(() => { if (!document.hidden) loadInventory(); }, INV_POLL_MS);
+}
+function stopInvPolling() { clearInterval(invTimer); invTimer = null; }
+
+/** The sheet's copy plus this phone's changes that haven't been saved yet. */
+function inventoryView() {
+  const items = new Map(state.inventory.map((it) => [it.barcode, { ...it, pending: false }]));
+  for (const op of state.queue) {
+    let it = items.get(op.barcode);
+    if (!it && op.type !== 'edit') {
+      it = { barcode: op.barcode, name: '', brand: '', category: op.category || '', received: 0, given: 0, onHand: 0, updated: op.time || Date.now() };
+      items.set(op.barcode, it);
+    }
+    if (!it) continue;
+    it.pending = true;
+    if (op.type === 'scan') {
+      if (op.action === 'out') it.given = Math.max(0, it.given + op.qty);
+      else it.received = Math.max(0, it.received + op.qty);
+      it.onHand = it.received - it.given;
+      if (!it.category && op.category) it.category = op.category;
+      if (op.name) it.name = op.name;
+    } else if (op.type === 'rename') it.name = op.name;
+    else if (op.type === 'edit') {
+      if (op.name != null) it.name = op.name;
+      if (op.brand != null) it.brand = op.brand;
+      if (op.category != null) it.category = op.category;
+      if (op.onHand != null) { it.onHand = op.onHand; it.received = it.given + op.onHand; }
+    }
+    it.updated = Math.max(it.updated || 0, op.time || 0);
+  }
+  for (const it of items.values()) if (!it.name && state.catalog[it.barcode]) it.name = state.catalog[it.barcode];
+  return [...items.values()];
+}
+
+function renderInvLive() {
+  const live = $('invLive'), txt = $('invLiveText');
+  live.className = 'live';
+  if (invError) { live.classList.add('off'); txt.textContent = 'Not updating · ' + invError; }
+  else if (invLoading && !state.inventoryAt) { live.classList.add('wait'); txt.textContent = 'Loading…'; }
+  else if (state.inventoryAt) txt.textContent = 'Live · updated ' + timeAgo(state.inventoryAt);
+  else { live.classList.add('wait'); txt.textContent = 'Connecting…'; }
+}
+
+function fillCategorySelect(sel, value, allLabel) {
+  const cats = [...new Set([...state.categories, ...state.inventory.map((i) => i.category).filter(Boolean)])];
+  sel.replaceChildren(el('option', { value: allLabel ? '*' : '' }, allLabel || 'No category'));
+  if (allLabel) sel.append(el('option', { value: '' }, 'No category yet'));
+  for (const c of cats) sel.append(el('option', { value: c }, c));
+  if (value != null && ![...sel.options].some((o) => o.value === value)) sel.append(el('option', { value }, value));
+  sel.value = value ?? (allLabel ? '*' : '');
+}
+
+function renderInventory() {
+  renderInvLive();
+  const catSel = $('invCat'), keepCat = catSel.value || '*';
+  fillCategorySelect(catSel, keepCat, 'All categories');
+
+  const q = $('invSearch').value.trim().toLowerCase();
+  const cat = catSel.value, sort = $('invSort').value;
+  let items = inventoryView();
+  const total = items.length;
+  if (cat !== '*') items = items.filter((i) => (i.category || '') === cat);
+  if (q) items = items.filter((i) => (i.name + ' ' + i.brand + ' ' + i.barcode + ' ' + i.category).toLowerCase().includes(q));
+  const byName = (a, b) => (a.name || '~').localeCompare(b.name || '~', undefined, { sensitivity: 'base' });
+  const sorts = {
+    name: byName,
+    category: (a, b) => (a.category || '~').localeCompare(b.category || '~') || byName(a, b),
+    most: (a, b) => b.onHand - a.onHand || byName(a, b),
+    least: (a, b) => a.onHand - b.onHand || byName(a, b),
+    recent: (a, b) => (b.updated || 0) - (a.updated || 0),
+  };
+  items.sort(sorts[sort] || byName);
+
+  const ul = $('invList');
+  if (!items.length) {
+    const msg = !total ? (state.inventoryAt ? 'No toys yet. Scan some toys and they’ll show up here.' : 'Loading toys from the sheet…') : 'No toys match.';
+    ul.replaceChildren(el('li', { class: 'empty' }, msg));
+  } else {
+    ul.replaceChildren(...items.map((it) => el('li', {},
+      el('button', { type: 'button', onclick: () => openEdit(it.barcode), 'aria-label': 'Edit ' + (it.name || it.barcode) },
+        el('div', {},
+          el('div', { class: 'nm' + (it.name ? '' : ' missing') }, it.name || 'Needs a name'),
+          el('div', { class: 'sub' }, (it.barcode.startsWith('NB-') ? 'No barcode' : it.barcode) + (it.brand ? ' · ' + it.brand : '')),
+          el('span', { class: 'cat' + (it.category ? '' : ' none') }, it.category || 'No category')),
+        el('div', { class: 'count' },
+          el('b', {}, it.onHand), el('span', {}, 'on hand'),
+          it.pending ? el('div', { class: 'pend' }, 'saving…') : null)))));
+  }
+  const onHand = items.reduce((n, i) => n + i.onHand, 0);
+  $('invSum').textContent = `${items.length}${items.length !== total ? ' of ' + total : ''} toys · ${onHand} on hand · tap a toy to edit it`;
+}
+
+function openEdit(barcode) {
+  const it = inventoryView().find((i) => i.barcode === barcode);
+  if (!it) return;
+  editing = it;
+  $('editCode').textContent = barcode.startsWith('NB-') ? 'Toy with no barcode' : 'Barcode ' + barcode;
+  $('editName').value = it.name; $('editBrand').value = it.brand;
+  fillCategorySelect($('editCat'), it.category || '');
+  $('editHand').value = it.onHand;
+  $('editIn').textContent = it.received; $('editOut').textContent = it.given; $('editHandNow').textContent = it.onHand;
+  $('editErr').textContent = '';
+  $('editDlg').showModal();
+}
+
+function saveEdit(e) {
+  if (!editing) return;
+  const it = editing;
+  const name = $('editName').value.trim().replace(/\s+/g, ' ');
+  const brand = $('editBrand').value.trim();
+  const category = $('editCat').value;
+  const handRaw = $('editHand').value.trim();
+  const onHand = handRaw === '' ? it.onHand : Math.round(Number(handRaw));
+  if (!name && it.name) { e.preventDefault(); $('editErr').textContent = 'The toy needs a name.'; return; }
+  if (!Number.isFinite(onHand) || onHand < 0) { e.preventDefault(); $('editErr').textContent = 'On hand must be 0 or more.'; return; }
+  const op = { id: uid(), type: 'edit', barcode: it.barcode, volunteer: state.volunteer, time: Date.now() };
+  if (name !== it.name) op.name = name;
+  if (brand !== it.brand) op.brand = brand;
+  if (category !== (it.category || '')) op.category = category;
+  if (onHand !== it.onHand) op.onHand = onHand;
+  editing = null;
+  if (Object.keys(op).length === 5) return;   // nothing changed
+  if (op.name) {
+    state.catalog[it.barcode] = op.name; delete state.needs[it.barcode];
+    for (const x of state.recent) if (x.barcode === it.barcode) x.name = op.name;
+  }
+  state.queue.push(op);
+  save('queue', 'catalog', 'needs', 'recent');
+  renderInventory(); render(); sync();
+  toast('Saved: ' + (op.name || it.name || 'toy'));
+}
+
+function showView(v) {
+  state.view = v;
+  $('viewScan').setAttribute('aria-pressed', v === 'scan');
+  $('viewInv').setAttribute('aria-pressed', v === 'inv');
+  $('scanView').hidden = v !== 'scan';
+  $('invView').hidden = v !== 'inv';
+  if (v === 'inv') {
+    if (scanning || wantScanning) stopCamera(true);
+    renderInventory(); startInvPolling();
+  } else stopInvPolling();
 }
 
 /* ---------- Feedback (beep, buzz, green flash) ---------- */
@@ -674,6 +951,7 @@ function handleDetections(found, now = Date.now()) {
 }
 
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.view === 'inv') loadInventory();
   if (document.hidden && scanning) stopCamera(false);
   else if (!document.hidden && wantScanning && !scanning) startCamera();
 });
@@ -796,6 +1074,13 @@ $('modeIn').onclick = () => { state.mode = 'in'; save('mode'); render(); };
 $('modeOut').onclick = () => { state.mode = 'out'; save('mode'); render(); };
 $('category').onchange = (e) => { state.category = e.target.value; save('category'); };
 $('startBtn').onclick = startCamera;
+$('viewScan').onclick = () => showView('scan');
+$('viewInv').onclick = () => showView('inv');
+$('invSearch').addEventListener('input', renderInventory);
+$('invCat').onchange = renderInventory;
+$('invSort').onchange = renderInventory;
+$('editForm').addEventListener('submit', saveEdit);
+$('editDlg').addEventListener('close', () => { editing = null; });
 $('stopBtn').onclick = () => stopCamera(true);
 $('torchBtn').onclick = toggleTorch;
 
@@ -868,10 +1153,10 @@ else {
   showApp();
   loadConfig().then(() => { renderCategories(); render(); }).catch(() => {});
 }
-setInterval(() => { if (!$('app').hidden) render(); }, 30000);
+setInterval(() => { if (!$('app').hidden) { render(); if (state.view === 'inv') renderInvLive(); } }, 30000);
 
 // For testing in a desktop browser without a camera
-window.__santa = { cleanCode, record: (c) => record(c), handleDetections, state, getDetector };
+window.__santa = { cleanCode, record: (c) => record(c), handleDetections, state, getDetector, loadInventory, showView, openEdit };
 </script>
 </body>
 </html>
