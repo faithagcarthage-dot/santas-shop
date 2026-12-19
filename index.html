@@ -233,8 +233,8 @@
   <form id="setupForm" class="card">
     <div id="apiWrap">
       <label class="field" for="setupApi">Spreadsheet connection link</label>
-      <input id="setupApi" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
-      <p class="help">Your coordinator has this link. If you opened this page from their link or QR code, it's filled in for you.</p>
+      <input id="setupApi" type="text" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+      <p class="help">Easiest: scan the Santa's Shop QR sign again and this fills in by itself. Otherwise paste the link your coordinator sent (it starts with https://script.google.com/).</p>
     </div>
     <label class="field" for="setupName">Your first name</label>
     <input id="setupName" type="text" autocomplete="given-name" placeholder="e.g. Mary" required>
@@ -411,7 +411,7 @@
     <label class="field" for="setPin">Shop PIN</label>
     <input id="setPin" type="password" inputmode="numeric" autocomplete="off">
     <label class="field" for="setApi">Spreadsheet connection link</label>
-    <input id="setApi" type="url" autocomplete="off">
+    <input id="setApi" type="text" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off">
     <div class="actions">
       <button type="button" class="btn ghost" data-close>Cancel</button>
       <button type="submit" class="btn" value="ok">Save</button>
@@ -422,6 +422,9 @@
       <button type="button" class="btn ghost small" id="clearRecentBtn">Clear my list</button>
     </div>
     <p class="help" id="settingsInfo" style="margin-top:12px"></p>
+    <hr>
+    <button type="button" class="btn ghost" style="width:100%" id="signOutBtn">Sign out</button>
+    <p class="help">Use this when you're done, or before handing the phone to someone else.</p>
   </form>
 </dialog>
 
@@ -467,18 +470,39 @@ const state = {
 };
 const save = (...keys) => keys.forEach((k) => store.set(k, state[k]));
 
-// A link like  index.html?api=...&pin=...  fills these in once
+// A link like  index.html?api=...&pin=...  fills these in
 {
   const p = new URLSearchParams(location.search);
-  if (p.get('api')) { state.api = p.get('api').trim(); save('api'); }
+  const fromUrl = normalizeLink(p.get('api') || '');
+  if (isSheetLink(fromUrl)) { state.api = fromUrl; save('api'); }
   if (p.get('pin')) { state.pin = p.get('pin').trim(); save('pin'); }
-  if (p.has('api') || p.has('pin')) history.replaceState(null, '', location.pathname);
+  keepLinkInAddress();
+}
+/**
+ * Keeps the connection link in the address bar (and never the PIN), so a
+ * bookmark or home-screen icon made from this page still knows the sheet.
+ */
+function keepLinkInAddress() {
+  const want = state.api ? location.pathname + '?api=' + state.api : location.pathname;
+  if (location.pathname + location.search !== want) history.replaceState(null, '', want);
 }
 
 /* ---------- Helpers ---------- */
 // A Google Apps Script web app link (or a local test server)
+function normalizeLink(u) {
+  u = String(u || '').trim().replace(/^[<"'\s]+|[>"'\s]+$/g, '');
+  if (/^(script\.google(usercontent)?\.com)\//i.test(u)) u = 'https://' + u;
+  return u.replace(/^http:\/\/script\.google/i, 'https://script.google');
+}
+function linkProblem(u) {
+  if (!u) return 'This page doesn’t know which spreadsheet to use yet. Scan the Santa’s Shop QR sign again, or paste the connection link your coordinator sent.';
+  if (/docs\.google\.com\/spreadsheets/i.test(u)) return 'That’s the spreadsheet’s own address. You need its connection link instead, which starts with https://script.google.com/. Scanning the QR sign fills it in for you.';
+  if (/github\.io/i.test(u)) return 'That’s this page’s address. Scan the QR sign instead, or paste the connection link that starts with https://script.google.com/.';
+  if (!/\/exec\b/.test(u) && /script\.google\.com/i.test(u)) return 'That link is close but not the right one. The connection link ends in /exec. Scanning the QR sign fills it in for you.';
+  return 'That link doesn’t look right. It should start with https://script.google.com/ and end in /exec. Scanning the QR sign fills it in for you.';
+}
 function isSheetLink(u) {
-  return /^https:\/\/script\.google(usercontent)?\.com\//.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(u);
+  return /^https:\/\/script\.google(usercontent)?\.com\/.*\/exec\b/.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(u);
 }
 function uid() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -1036,19 +1060,21 @@ function render() {
 function showSetup(errMsg = '') {
   $('app').hidden = true; $('setup').hidden = false;
   $('setupApi').value = state.api; $('apiWrap').hidden = !!state.api && !errMsg.includes('link');
+  stopInvPolling();
   $('setupName').value = state.volunteer; $('setupPin').value = state.pin;
   $('setupErr').textContent = errMsg;
 }
 function showApp() {
   $('setup').hidden = true; $('app').hidden = false;
+  keepLinkInAddress();
   renderCategories(); render(); sync();
 }
 
 $('setupForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const api = $('setupApi').value.trim() || state.api;
+  const api = normalizeLink($('setupApi').value) || state.api;
   const name = $('setupName').value.trim();
-  if (!isSheetLink(api)) { $('apiWrap').hidden = false; $('setupErr').textContent = 'That spreadsheet link doesn’t look right. It should start with https://script.google.com/'; return; }
+  if (!isSheetLink(api)) { $('apiWrap').hidden = false; $('setupErr').textContent = linkProblem(api); return; }
   if (!name) { $('setupErr').textContent = 'Please type your first name.'; return; }
   state.api = api; state.volunteer = name; state.pin = $('setupPin').value.trim();
   $('setupBtn').disabled = true; $('setupBtn').textContent = 'Connecting…'; $('setupErr').textContent = '';
@@ -1129,15 +1155,30 @@ $('openSettings').onclick = () => {
   $('settingsDlg').showModal();
 };
 $('settingsForm').addEventListener('submit', (e) => {
-  const api = $('setApi').value.trim();
-  if (!isSheetLink(api)) { e.preventDefault(); $('settingsInfo').textContent = 'That spreadsheet link doesn’t look right.'; return; }
+  const api = normalizeLink($('setApi').value);
+  if (!isSheetLink(api)) { e.preventDefault(); $('settingsInfo').textContent = linkProblem(api); return; }
   state.volunteer = $('setName').value.trim() || state.volunteer;
   state.pin = $('setPin').value.trim();
   state.api = api;
   save('volunteer', 'pin', 'api');
+  keepLinkInAddress();
   failures = 0; lastSyncError = '';
   render(); sync();
 });
+$('signOutBtn').onclick = () => {
+  const waiting = state.queue.length;
+  if (waiting && !confirm(`${waiting} change(s) haven't reached the spreadsheet yet. They'll still save under ${state.volunteer} once this phone is back online. Sign out anyway?`)) return;
+  if (scanning || wantScanning) stopCamera(true);
+  showView('scan');
+  // Forget the person, keep the shop's connection link (and anything still waiting to save)
+  state.volunteer = ''; state.pin = '';
+  state.recent = state.recent.filter((r) => r.status === 'pending');
+  lastScan = null;
+  save('volunteer', 'pin', 'recent');
+  $('settingsDlg').close();
+  showSetup();
+  toast('Signed out');
+};
 $('refreshBtn').onclick = async () => {
   try { await loadConfig(); renderCategories(); render(); toast('Categories updated'); }
   catch (err) { toast(err.code === 'wrong_pin' ? 'Wrong PIN' : 'Couldn’t reach the sheet'); }
