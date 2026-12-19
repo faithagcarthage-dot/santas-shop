@@ -442,11 +442,13 @@ const CONFIG = {
   // Barcode reader for phones without a built-in one (iPhones)
   polyfill: 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/es/ponyfill.js',
   formats: ['upc_a', 'upc_e', 'ean_13', 'ean_8', 'code_128', 'code_39', 'itf'],
-  sameCodePauseMs: 1500,  // the same barcode won't count twice unless it leaves view this long
+  sameCodePauseMs: 2500,  // the same barcode won't count twice unless it leaves view this long
   batchSize: 25,
 };
 
 const $ = (id) => document.getElementById(id);
+// ?reader=download forces the downloadable barcode reader (the one iPhones use), for troubleshooting
+const FORCE_DOWNLOAD_READER = new URLSearchParams(location.search).get('reader') === 'download';
 
 /* ---------- Saved state (kept on the phone) ---------- */
 const store = {
@@ -872,22 +874,65 @@ function feedback() {
 }
 
 /* ---------- Camera + barcode reading ---------- */
-let detector = null, stream = null, scanning = false, wantScanning = false;
-const lastSeenAt = new Map(), awaitingConfirm = new Set();
+let detector = null, detectorKind = '', detectorPromise = null;
+let stream = null, scanning = false, wantScanning = false, startToken = 0;
+const lastSeenAt = new Map(), awaitingConfirm = new Map();
 const grab = document.createElement('canvas');
 const grabCtx = grab.getContext('2d', { willReadFrequently: true });
+// What the scanner has been doing, for the on-screen tips (and for testing)
+const scanStats = { frames: 0, reads: 0, errors: 0, lastError: '', startedAt: 0, lastFrameAt: 0, lastReadAt: 0 };
 
-async function getDetector() {
-  if (detector) return detector;
-  if ('BarcodeDetector' in window) {
-    try {
-      const supported = await window.BarcodeDetector.getSupportedFormats();
-      const formats = CONFIG.formats.filter((f) => supported.includes(f));
-      if (formats.includes('ean_13') || formats.includes('upc_a')) return (detector = new window.BarcodeDetector({ formats }));
-    } catch {}
-  }
-  const mod = await import(CONFIG.polyfill);
-  return (detector = new mod.BarcodeDetector({ formats: CONFIG.formats }));
+/** Draws a known UPC barcode, used to check the barcode reader really works on this phone. */
+function testBarcodeCanvas() {
+  const L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+  const R = L.map((s) => s.replace(/./g, (c) => (c === '0' ? '1' : '0')));
+  const d = '0036000291452'.split('').map(Number);   // first digit 0: all left digits use L
+  let b = '101';
+  for (let i = 1; i <= 6; i++) b += L[d[i]];
+  b += '01010';
+  for (let i = 7; i <= 12; i++) b += R[d[i]];
+  b += '101';
+  const m = 3, c = document.createElement('canvas');
+  c.width = (95 + 24) * m; c.height = 90;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#000';
+  for (let i = 0; i < 95; i++) if (b[i] === '1') x.fillRect((12 + i) * m, 10, m, 70);
+  return c;
+}
+async function readerWorks(det) {
+  try {
+    const found = await det.detect(testBarcodeCanvas());
+    return found.some((f) => cleanCode(f.rawValue, f.format) === '036000291452');
+  } catch { return false; }
+}
+
+/**
+ * Picks the barcode reader: the phone's built-in one if it has one that really
+ * works, otherwise the downloadable one (always the case on iPhones).
+ */
+function getDetector() {
+  if (detector) return Promise.resolve(detector);
+  if (detectorPromise) return detectorPromise;
+  detectorPromise = (async () => {
+    if (!FORCE_DOWNLOAD_READER && 'BarcodeDetector' in window && window.BarcodeDetector) {
+      try {
+        const supported = await window.BarcodeDetector.getSupportedFormats();
+        const formats = CONFIG.formats.filter((f) => supported.includes(f));
+        if (formats.includes('ean_13') || formats.includes('upc_a')) {
+          const native = new window.BarcodeDetector({ formats });
+          if (await readerWorks(native)) { detectorKind = 'built-in'; return (detector = native); }
+        }
+      } catch {}
+    }
+    const mod = await import(CONFIG.polyfill);
+    const poly = new mod.BarcodeDetector({ formats: CONFIG.formats });
+    if (!(await readerWorks(poly))) throw new Error('reader-check-failed');
+    detectorKind = 'download';
+    return (detector = poly);
+  })();
+  detectorPromise.catch(() => { detectorPromise = null; });   // let a later tap try again
+  return detectorPromise;
 }
 
 function hint(msg, isErr = false) { const h = $('hint'); h.textContent = msg; h.classList.toggle('err', isErr); }
@@ -895,36 +940,50 @@ function hint(msg, isErr = false) { const h = $('hint'); h.textContent = msg; h.
 async function startCamera() {
   unlockAudio();
   wantScanning = true;
+  if (scanning) return;
+  const token = ++startToken;
   if (!window.isSecureContext) { hint('The camera only works when this page is opened with https://', true); return; }
   if (!navigator.mediaDevices?.getUserMedia) { hint('This browser can’t use the camera. Try Safari or Chrome.', true); return; }
   hint('Starting camera…');
+  let s;
   try {
-    const [, s] = await Promise.all([
-      getDetector(),
-      navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      }),
-    ]);
-    stream = s;
-    const v = $('video'); v.srcObject = stream; await v.play().catch(() => {});
-    const track = stream.getVideoTracks()[0];
-    const caps = track.getCapabilities?.() || {};
-    $('torchBtn').hidden = !caps.torch;
-    try { if (caps.focusMode?.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
-    $('startBtn').hidden = true; $('frame').hidden = false; $('tools').hidden = false;
-    scanning = true;
-    hint('Hold a barcode inside the box');
-    loop();
+    s = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
   } catch (err) {
     wantScanning = false;
     if (err && err.name === 'NotAllowedError') hint('Camera permission is blocked. Allow the camera for this site in your phone settings, then reload.', true);
     else if (err && err.name === 'NotFoundError') hint('No camera was found on this device.', true);
-    else hint('Couldn’t start the scanner. Check your internet connection and try again.', true);
+    else hint('Couldn’t start the camera. Close other apps using it and try again.', true);
+    return;
   }
+  if (token !== startToken || !wantScanning) { s.getTracks().forEach((t) => t.stop()); return; }
+  stream = s;
+  const v = $('video');
+  v.srcObject = stream;
+  v.play().catch(() => {});   // don't wait: some phones only finish this once frames arrive
+  const track = stream.getVideoTracks()[0];
+  try {
+    const caps = track.getCapabilities?.() || {};
+    $('torchBtn').hidden = !caps.torch;
+    if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  } catch {}
+  $('startBtn').hidden = true; $('frame').hidden = false; $('tools').hidden = false;
+  Object.assign(scanStats, { frames: 0, reads: 0, errors: 0, lastError: '', startedAt: Date.now(), lastFrameAt: 0, lastReadAt: 0 });
+  scanning = true;
+  hint(detector ? 'Hold a barcode inside the box' : 'Getting the barcode reader ready…');
+  try {
+    await getDetector();
+  } catch {
+    if (token === startToken) { stopCamera(true); hint('The barcode reader didn’t load. Check your internet connection, then tap to start again.', true); }
+    return;
+  }
+  if (token === startToken && scanning) { hint('Hold a barcode inside the box'); loop(token); }
 }
 function stopCamera(userPaused = true) {
   scanning = false;
+  startToken++;
   if (userPaused) wantScanning = false;
   stream?.getTracks().forEach((t) => t.stop()); stream = null; torchOn = false;
   $('video').srcObject = null;
@@ -938,28 +997,56 @@ async function toggleTorch() {
   try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch { torchOn = false; }
 }
 
-async function loop() {
-  if (!scanning) return;
-  const v = $('video');
-  if (v.readyState >= 2 && v.videoWidth) {
-    // Read only the middle of the picture (the box), which is faster and avoids stray codes
-    const vw = v.videoWidth, vh = v.videoHeight;
-    const sw = Math.round(vw * 0.86), sh = Math.round(vh * 0.6);
-    const sx = Math.round((vw - sw) / 2), sy = Math.round((vh - sh) / 2);
-    const scale = Math.min(1, 960 / sw);
-    grab.width = Math.round(sw * scale); grab.height = Math.round(sh * scale);
-    grabCtx.drawImage(v, sx, sy, sw, sh, 0, 0, grab.width, grab.height);
-    try {
-      const found = await detector.detect(grab);
-      handleDetections(found);
-    } catch {}
+/** The part of the camera picture that is actually visible in the box on screen. */
+function visibleArea(v) {
+  const vw = v.videoWidth, vh = v.videoHeight;
+  const box = v.getBoundingClientRect();
+  const bw = box.width || 16, bh = box.height || 10;
+  const s = Math.max(bw / vw, bh / vh);        // object-fit: cover
+  const w = Math.min(vw, bw / s), h = Math.min(vh, bh / s);
+  return { sx: (vw - w) / 2, sy: (vh - h) / 2, sw: w, sh: h };
+}
+
+async function loop(token) {
+  while (scanning && token === startToken) {
+    const v = $('video');
+    if (v.paused && v.srcObject) v.play().catch(() => {});
+    if (v.readyState >= 2 && v.videoWidth) {
+      const { sx, sy, sw, sh } = visibleArea(v);
+      // Alternate a sharp full-size look with a smaller one: soft-focus barcodes often read better small
+      const maxSide = (scanStats.frames % 2) ? 640 : 1280;
+      const scale = Math.min(1, maxSide / Math.max(sw, sh));
+      grab.width = Math.round(sw * scale); grab.height = Math.round(sh * scale);
+      grabCtx.drawImage(v, sx, sy, sw, sh, 0, 0, grab.width, grab.height);
+      try {
+        const found = await detector.detect(grab);
+        scanStats.frames++; scanStats.lastFrameAt = Date.now();
+        if (found.length) { scanStats.reads++; scanStats.lastReadAt = Date.now(); }
+        if (token === startToken) handleDetections(found);
+        scanStats.errors = 0;
+      } catch (err) {
+        scanStats.errors++; scanStats.lastError = String(err && err.message || err);
+      }
+    }
+    scanTips();
+    await new Promise((r) => setTimeout(r, 60));
   }
-  setTimeout(loop, 90);
+}
+
+/** On-screen help when nothing is being read. */
+function scanTips() {
+  const now = Date.now(), running = now - scanStats.startedAt;
+  if (scanStats.errors >= 10) { hint('The barcode reader stopped working. Tap Pause, then tap the box to start again.', true); return; }
+  if (!scanStats.frames && running > 6000) { hint('The camera isn’t sending a picture. Tap Pause, then tap the box to start again.', true); return; }
+  const quietFor = now - Math.max(scanStats.lastReadAt, scanStats.startedAt);
+  if (scanStats.frames && quietFor > 6000) hint('Not reading yet? Hold the phone about 6 inches (15 cm) away so it can focus, keep the barcode flat, and fill the box with it.');
+  else if (scanStats.frames && quietFor > 2000 && $('hint').classList.contains('err')) hint('Hold a barcode inside the box');
 }
 
 /**
  * Counts each toy once per time it comes into view:
- *  - a code must be read twice before it counts (filters out misreads)
+ *  - UPC/EAN barcodes have a check digit, so one good read counts
+ *  - other kinds must be read twice within a few seconds (filters out misreads)
  *  - while it stays in view it is not counted again
  *  - once it has been out of view for sameCodePauseMs, the next sighting is a new toy
  */
@@ -969,11 +1056,18 @@ function handleDetections(found, now = Date.now()) {
     if (!code) continue;
     const prevSeen = lastSeenAt.get(code) || 0;
     lastSeenAt.set(code, now);
-    if (now - prevSeen > CONFIG.sameCodePauseMs) { awaitingConfirm.add(code); continue; }
-    if (awaitingConfirm.has(code)) { awaitingConfirm.delete(code); record(code); }
+    const inView = now - prevSeen <= CONFIG.sameCodePauseMs;
+    const checked = /^\d+$/.test(code) && [8, 12, 13, 14].includes(code.length);
+    if (checked) {
+      if (!inView) record(code);
+      continue;
+    }
+    const firstAt = awaitingConfirm.get(code);
+    if (!inView && firstAt == null) { awaitingConfirm.set(code, now); continue; }
+    if (firstAt != null && now - firstAt <= 3000) { awaitingConfirm.delete(code); record(code); }
+    else if (firstAt != null) awaitingConfirm.set(code, now);
   }
 }
-
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && state.view === 'inv') loadInventory();
   if (document.hidden && scanning) stopCamera(false);
@@ -1067,6 +1161,8 @@ function showSetup(errMsg = '') {
 function showApp() {
   $('setup').hidden = true; $('app').hidden = false;
   keepLinkInAddress();
+  // Get the barcode reader downloaded and checked before the first tap
+  setTimeout(() => getDetector().catch(() => {}), 500);
   renderCategories(); render(); sync();
 }
 
@@ -1197,7 +1293,7 @@ else {
 setInterval(() => { if (!$('app').hidden) { render(); if (state.view === 'inv') renderInvLive(); } }, 30000);
 
 // For testing in a desktop browser without a camera
-window.__santa = { cleanCode, record: (c) => record(c), handleDetections, state, getDetector, loadInventory, showView, openEdit };
+window.__santa = { cleanCode, record: (c) => record(c), handleDetections, state, getDetector, loadInventory, showView, openEdit, scanStats, detectorKind: () => detectorKind };
 </script>
 </body>
 </html>
