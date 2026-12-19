@@ -572,6 +572,14 @@ function cleanCode(raw, format = '') {
   return format === 'itf' && s.length >= 6 ? s : (format ? '' : s);
 }
 
+/** Same rule as the sheet: store barcodes match with or without leading zeros; other codes ignore case and a trailing slash. */
+function codeKey(v) {
+  const s = String(v ?? '').trim().replace(/^'/, '');
+  const d = s.replace(/[\s-]/g, '');
+  if (/^\d+$/.test(d)) return d.replace(/^0+(?=\d)/, '');
+  return s.toLowerCase().replace(/\/+$/, '');
+}
+
 /* ---------- Talking to the Google Sheet ---------- */
 async function post(payload) {
   const ctrl = new AbortController();
@@ -619,7 +627,7 @@ async function sync() {
       else if (r.needsName && !state.catalog[r.barcode]) state.needs[r.barcode] = true;
       if (rec) { rec.status = 'saved'; if (r.name) rec.name = r.name; rec.onHand = r.onHand; }
       // Keep the Inventory screen's copy in step so it doesn't flicker back
-      const inv = state.inventory.find((i) => i.barcode === r.barcode);
+      const inv = state.inventory.find((i) => codeKey(i.barcode) === codeKey(r.barcode));
       if (r.item) { if (inv) Object.assign(inv, r.item); else state.inventory.push(r.item); }
       else if (inv && typeof r.onHand === 'number') {
         const op = batch.find((o) => o.id === r.id);
@@ -715,12 +723,19 @@ function stopInvPolling() { clearInterval(invTimer); invTimer = null; }
 
 /** The sheet's copy plus this phone's changes that haven't been saved yet. */
 function inventoryView() {
-  const items = new Map(state.inventory.map((it) => [it.barcode, { ...it, pending: false }]));
+  const items = new Map();
+  for (const row of state.inventory) {
+    const k = codeKey(row.barcode), it = items.get(k);
+    if (!it) { items.set(k, { ...row, pending: false }); continue; }
+    it.received += row.received || 0; it.given += row.given || 0; it.onHand = it.received - it.given;   // same toy listed twice
+    for (const f of ['name', 'brand', 'category']) if (!it[f] && row[f]) it[f] = row[f];
+    it.updated = Math.max(it.updated || 0, row.updated || 0);
+  }
   for (const op of state.queue) {
-    let it = items.get(op.barcode);
+    let it = items.get(codeKey(op.barcode));
     if (!it && op.type !== 'edit') {
       it = { barcode: op.barcode, name: '', brand: '', category: op.category || '', received: 0, given: 0, onHand: 0, updated: op.time || Date.now() };
-      items.set(op.barcode, it);
+      items.set(codeKey(op.barcode), it);
     }
     if (!it) continue;
     it.pending = true;
@@ -1137,7 +1152,7 @@ function render() {
   // Recent list
   const ul = $('recentList');
   if (!state.recent.length) ul.replaceChildren(el('li', { class: 'empty', style: 'display:block' }, 'Nothing scanned yet. Tap the red box to start.'));
-  else ul.replaceChildren(...state.recent.slice(0, 25).map((r) => {
+  else ul.replaceChildren(...groupRecent(state.recent).slice(0, 25).map((r) => {
     const name = r.name || state.catalog[r.barcode] || (state.needs[r.barcode] ? 'Needs a name' : 'Looking up…');
     const icon = r.status === 'saved' ? '✅' : r.status === 'error' ? '⚠️' : '⏳';
     const label = r.status === 'saved' ? 'Saved' : r.status === 'error' ? 'Not saved' : 'Waiting to save';
@@ -1145,9 +1160,25 @@ function render() {
       el('span', { class: 'badge' + (r.action === 'out' ? ' out' : '') }, (r.qty > 0 ? '+' : '−') + Math.abs(r.qty)),
       el('div', {},
         el('div', { class: 'nm' }, name),
-        el('div', { class: 'sub' }, `${r.action === 'out' ? 'Given out' : 'Received'} · ${timeAgo(r.time)}`)),
+        el('div', { class: 'sub' }, `${r.action === 'out' ? 'Given out' : 'Received'}${r.scans > 1 ? ` · ${r.scans} scans` : ''}${typeof r.onHand === 'number' ? ` · ${r.onHand} on hand` : ''} · ${timeAgo(r.time)}`)),
       el('span', { class: 'st', title: label, 'aria-label': label }, icon));
   }));
+}
+
+/** Recent scans of the same toy shown as one line, with the amounts added together. */
+function groupRecent(list) {
+  const groups = new Map();
+  for (const r of list) {   // newest first
+    const k = codeKey(r.barcode) + '|' + r.action;
+    const g = groups.get(k);
+    if (!g) { groups.set(k, { ...r, scans: 1 }); continue; }
+    g.qty += r.qty; g.scans++;
+    if (!g.name && r.name) g.name = r.name;
+    if (typeof g.onHand !== 'number' && typeof r.onHand === 'number') g.onHand = r.onHand;
+    if (r.status === 'error') g.status = 'error';
+    else if (r.status === 'pending' && g.status !== 'error') g.status = 'pending';
+  }
+  return [...groups.values()].filter((g) => g.qty !== 0);
 }
 
 /* ---------- Screens and buttons ---------- */
