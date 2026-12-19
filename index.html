@@ -201,10 +201,14 @@
   .live.off .dot { background: var(--red); }
   .inv-sum { font-size: 13px; color: var(--muted); margin: 10px 2px 0; }
   .inv-list { list-style: none; margin: 0; padding: 0; }
-  .inv-list li { border-top: 1px solid var(--cream-2); }
+  .inv-list li { border-top: 1px solid var(--cream-2); display: flex; align-items: center; gap: 6px; }
+  .inv-list li.empty { display: block; }
   .inv-list li:first-child { border-top: 0; }
-  .inv-list button {
-    width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; text-align: left;
+  .inv-list .del { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; background: #fde3e1; color: var(--red-deep);
+    font-size: 18px; cursor: pointer; display: grid; place-items: center; }
+  .inv-list .del:active { background: var(--red); color: #fff; }
+  .inv-list .item {
+    flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; text-align: left;
     background: none; border: 0; padding: 12px 2px; font: inherit; color: inherit; cursor: pointer;
   }
   .inv-list .nm { font-weight: 700; word-break: break-word; }
@@ -601,13 +605,14 @@ async function loadConfig() {
   const res = await post({ action: 'config' });
   if (!res.ok) throw Object.assign(new Error(res.error || 'error'), { code: res.error });
   state.categories = res.categories || [];
+  canDelete = !!res.canDelete;
   state.catalog = { ...state.catalog, ...(res.catalog || {}) };
   for (const code of Object.keys(state.needs)) if (state.catalog[code]) delete state.needs[code];
   save('categories', 'catalog', 'needs');
   return res;
 }
 
-let syncing = false, failures = 0, retryTimer = null, lastSyncError = '';
+let syncing = false, failures = 0, retryTimer = null, lastSyncError = '', canDelete = false;
 async function sync() {
   if (syncing || !state.queue.length || !state.api) { renderSync(); return; }
   syncing = true; clearTimeout(retryTimer); renderSync();
@@ -626,6 +631,12 @@ async function sync() {
       if (r.name) { state.catalog[r.barcode] = r.name; delete state.needs[r.barcode]; }
       else if (r.needsName && !state.catalog[r.barcode]) state.needs[r.barcode] = true;
       if (rec) { rec.status = 'saved'; if (r.name) rec.name = r.name; rec.onHand = r.onHand; }
+      if (r.removed) {
+        state.inventory = state.inventory.filter((i) => codeKey(i.barcode) !== codeKey(r.barcode));
+        delete state.needs[r.barcode];
+        if (rec) rec.onHand = 0;
+        continue;
+      }
       // Keep the Inventory screen's copy in step so it doesn't flicker back
       const inv = state.inventory.find((i) => codeKey(i.barcode) === codeKey(r.barcode));
       if (r.item) { if (inv) Object.assign(inv, r.item); else state.inventory.push(r.item); }
@@ -701,6 +712,7 @@ async function loadInventory() {
     if (!res.ok) throw Object.assign(new Error(res.error || 'error'), { code: res.error });
     state.inventory = res.items || [];
     state.inventoryAt = Date.now();
+    canDelete = !!res.canDelete;   // only sheets with the newer script understand a delete
     if (res.categories) state.categories = res.categories;
     for (const it of state.inventory) {
       if (it.name) { state.catalog[it.barcode] = it.name; delete state.needs[it.barcode]; }
@@ -732,15 +744,18 @@ function inventoryView() {
     it.updated = Math.max(it.updated || 0, row.updated || 0);
   }
   for (const op of state.queue) {
+    if (op.type === 'delete') { items.delete(codeKey(op.barcode)); continue; }
     let it = items.get(codeKey(op.barcode));
-    if (!it && op.type !== 'edit') {
+    if (!it && op.type === 'scan' && (op.action === 'out' ? op.qty > 0 : op.qty < 0)) continue;   // nothing to take away
+    if (!it && op.type !== 'edit' && op.type !== 'rename') {
       it = { barcode: op.barcode, name: '', brand: '', category: op.category || '', received: 0, given: 0, onHand: 0, updated: op.time || Date.now() };
       items.set(codeKey(op.barcode), it);
     }
     if (!it) continue;
     it.pending = true;
     if (op.type === 'scan') {
-      if (op.action === 'out') it.given = Math.max(0, it.given + op.qty);
+      if (op.action === 'out' && op.qty < 0 && !it.received && !it.given) it.received = -op.qty;   // Undo of the last one given out
+      else if (op.action === 'out') it.given = Math.max(0, it.given + op.qty);
       else it.received = Math.max(0, it.received + op.qty);
       it.onHand = it.received - it.given;
       if (!it.category && op.category) it.category = op.category;
@@ -755,7 +770,7 @@ function inventoryView() {
     it.updated = Math.max(it.updated || 0, op.time || 0);
   }
   for (const it of items.values()) if (!it.name && state.catalog[it.barcode]) it.name = state.catalog[it.barcode];
-  return [...items.values()];
+  return [...items.values()].filter((it) => it.onHand > 0);   // none left = off the list
 }
 
 function renderInvLive() {
@@ -803,17 +818,29 @@ function renderInventory() {
     ul.replaceChildren(el('li', { class: 'empty' }, msg));
   } else {
     ul.replaceChildren(...items.map((it) => el('li', {},
-      el('button', { type: 'button', onclick: () => openEdit(it.barcode), 'aria-label': 'Edit ' + (it.name || it.barcode) },
+      el('button', { type: 'button', class: 'item', onclick: () => openEdit(it.barcode), 'aria-label': 'Edit ' + (it.name || it.barcode) },
         el('div', {},
           el('div', { class: 'nm' + (it.name ? '' : ' missing') }, it.name || 'Needs a name'),
           el('div', { class: 'sub' }, (it.barcode.startsWith('NB-') ? 'No barcode' : it.barcode) + (it.brand ? ' · ' + it.brand : '')),
           el('span', { class: 'cat' + (it.category ? '' : ' none') }, it.category || 'No category')),
         el('div', { class: 'count' },
           el('b', {}, it.onHand), el('span', {}, 'on hand'),
-          it.pending ? el('div', { class: 'pend' }, 'saving…') : null)))));
+          it.pending ? el('div', { class: 'pend' }, 'saving…') : null)),
+      !canDelete ? null : el('button', { type: 'button', class: 'del', title: 'Delete', 'aria-label': 'Delete ' + (it.name || it.barcode), onclick: () => deleteToy(it) }, '🗑'))));
   }
   const onHand = items.reduce((n, i) => n + i.onHand, 0);
-  $('invSum').textContent = `${items.length}${items.length !== total ? ' of ' + total : ''} toys · ${onHand} on hand · tap a toy to edit it`;
+  $('invSum').textContent = `${items.length}${items.length !== total ? ' of ' + total : ''} toys · ${onHand} on hand · tap a toy to edit it${canDelete ? ', 🗑 to delete it' : ''}`;
+}
+
+/** Takes a toy off the inventory, in the app and on the sheet. */
+function deleteToy(it) {
+  const label = it.name || (it.barcode.startsWith('NB-') ? 'this toy' : 'barcode ' + it.barcode);
+  if (!confirm(`Delete ${label} from the inventory?\n\nIt comes off the list here and on the Google Sheet (${it.onHand} on hand). The Scan Log keeps its history.`)) return;
+  state.queue.push({ id: uid(), type: 'delete', barcode: it.barcode, volunteer: state.volunteer, time: Date.now() });
+  delete state.needs[it.barcode];
+  save('queue', 'needs');
+  renderInventory(); render(); sync();
+  toast('Deleted: ' + (it.name || 'toy'));
 }
 
 function openEdit(barcode) {
@@ -1330,7 +1357,7 @@ setInterval(() => {
 }, 30000);
 
 // For testing in a desktop browser without a camera
-window.__santa = { cleanCode, record: (c) => record(c), handleDetections, state, getDetector, loadInventory, showView, openEdit, scanStats, detectorKind: () => detectorKind };
+window.__santa = { cleanCode, record: (c, o) => record(c, o), handleDetections, state, getDetector, loadInventory, showView, openEdit, scanStats, detectorKind: () => detectorKind };
 </script>
 </body>
 </html>
